@@ -1,5 +1,5 @@
 const SPREADSHEET_ID = "1STfRTWj0oMiyo4nJu-PMfO7pxKg8r-l5m8c4bzXUGY4";
-const SCRIPT_VERSION = 9;
+const SCRIPT_VERSION = 11;
 const CALENDAR_ID = "";
 const HEADERS = ["Fecha", "Categoria", "Descripcion", "Monto (ARS)", "Metodo de pago", "", "Observaciones", "Total:", "", "Cliente", "Hora", "Duracion", "Calendar Event ID", "ID Fila"];
 const MONTHS = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
@@ -20,6 +20,10 @@ function doGet(event) {
         .map((sheet) => ({ name: sheet.getName(), gid: sheet.getSheetId() }));
 
       return output_({ ok: true, version: SCRIPT_VERSION, sheets }, event.parameter.callback);
+    }
+
+    if (action === "reminders") {
+      return output_({ ok: true, version: SCRIPT_VERSION, ...getReminders_(event.parameter.date) }, event.parameter.callback);
     }
 
     if (action !== "list") {
@@ -46,6 +50,16 @@ function doPost(event) {
     const params = event.parameter;
     const action = params.action || "append";
     const spreadsheet = SpreadsheetApp.openById(SPREADSHEET_ID);
+
+    if (action === "saveClientPhone") {
+      saveClientPhone_(spreadsheet, params);
+      return output_({ ok: true, version: SCRIPT_VERSION, action }, params.callback);
+    }
+
+    if (action === "markReminderSent") {
+      logReminder_(spreadsheet, params.eventId, { date: params.date, client: params.client, phone: params.phone, sent: new Date() });
+      return output_({ ok: true, version: SCRIPT_VERSION, action }, params.callback);
+    }
 
     if (action === "delete") {
       const sheet = getSheetByExactName_(spreadsheet, params.sheetName);
@@ -385,7 +399,8 @@ function output_(payload, callback) {
 //   - nombre hasta el parentesis
 //   - entre parentesis: servicios y precio. Varios precios = varias filas:
 //     "(kap, pies $45000 esclava $10000)" -> "kap, pies" $45000 + "esclava" $10000
-//   - texto despues del ultimo precio ("no pago") va a Observaciones
+//   - texto despues del ultimo precio o del parentesis ("no pago") va a Observaciones
+//   - metodo de pago opcional en el titulo: efe / efectivo, transf / mp, debito / tarjeta
 // Sin hora al principio (ej. "Viaje") no se importa.
 // Se sincroniza cada hora: si le agregan el precio despues, la fila se actualiza;
 // si el turno se borra del calendario o se le pone "cancelado", sus filas se borran.
@@ -434,7 +449,7 @@ function probarImportacionCalendar() {
     const items = turno.items
       .map((item) => `${resolveCategory_(item.description, categoryMap)} / ${item.description} / $${item.amount}`)
       .join(" + ");
-    Logger.log(`${day} ${turno.time} | ${turno.client} | ${items}${turno.notes ? " | obs: " + turno.notes : ""}${status}`);
+    Logger.log(`${day} ${turno.time} | ${turno.client} | ${items}${turno.method ? " | " + turno.method : ""}${turno.notes ? " | obs: " + turno.notes : ""}${status}`);
   });
 
   Logger.log("Eventos revisados: " + events.length);
@@ -447,13 +462,25 @@ function importarTurnosCalendar() {
   return importRange_(new Date(Math.max(lookback.getTime(), importStart)));
 }
 
+// Ejecutar UNA vez desde el editor despues de actualizar el codigo: vuelve a leer todos los
+// turnos desde IMPORT_START_DATE y corrige solo las filas que hoy no coinciden con el
+// calendario (ej. ") no pago" en Observaciones, eventos que no eran turnos).
+// Conserva el metodo de pago ya cargado.
+function reprocesarImportados() {
+  const importStart = Number(PropertiesService.getScriptProperties().getProperty("importStart") || 0);
+  const from = importStart ? new Date(importStart) : getImportStartDate_();
+  return importRange_(from, { force: true });
+}
+
 // Sincroniza el calendario con el sheet desde "from" hasta hoy:
 //   - evento nuevo           -> agrega sus filas
 //   - titulo cambiado        -> reemplaza sus filas (ej. le pusieron el precio al terminar),
 //                               conservando el metodo de pago cargado en la app
 //   - evento borrado o con "cancel" en el titulo -> borra sus filas
-// Solo toca filas creadas por esta importacion (las que tienen titulo guardado).
-function importRange_(from) {
+// Solo toca filas creadas por esta importacion.
+// Con { force: true } revisa tambien los eventos sin cambios y corrige las filas que difieren.
+function importRange_(from, options) {
+  const force = Boolean(options && options.force);
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
 
@@ -476,16 +503,27 @@ function importRange_(from) {
       const tracked = eventId in storedTitles;
       seenIds.add(eventId);
 
-      if (tracked && storedTitles[eventId] === signature) {
-        // Sin cambios. Si borraron sus filas a mano en la app, no se vuelven a crear.
-        return;
-      }
+      if (force) {
+        if (!existingRows.length) {
+          if (tracked || !turno) {
+            // Ya estaba registrado (sus filas las borraron a mano) o no es un turno.
+            return;
+          }
+        } else if (turno && rowsMatchTurno_(existingRows, turno, categoryMap)) {
+          titleUpdates[eventId] = signature;
+          return;
+        }
+      } else {
+        if (tracked && storedTitles[eventId] === signature) {
+          // Sin cambios. Si borraron sus filas a mano en la app, no se vuelven a crear.
+          return;
+        }
 
-      if (!tracked && existingRows.length) {
-        // Filas importadas por una version anterior (sin titulo guardado): se registran
-        // tal como estan y desde ahora se sincronizan.
-        titleUpdates[eventId] = signature;
-        return;
+        if (!tracked && existingRows.length) {
+          // Filas importadas por una version anterior: se registran tal como estan.
+          titleUpdates[eventId] = signature;
+          return;
+        }
       }
 
       if (existingRows.length) {
@@ -493,11 +531,11 @@ function importRange_(from) {
       }
 
       if (turno) {
-        const method = existingRows.map((row) => row.method).find(Boolean) || "";
+        const method = turno.method || existingRows.map((row) => row.method).find(Boolean) || "";
         appendTurnoRows_(spreadsheet, event, turno, method, categoryMap);
         stats[existingRows.length ? "actualizadas" : "nuevas"] += 1;
       } else if (existingRows.length) {
-        stats.canceladas += 1; // Le pusieron "cancelado" al titulo.
+        stats.canceladas += 1; // Le pusieron "cancelado" o dejo de tener formato de turno.
       }
 
       if (turno || tracked) {
@@ -557,7 +595,29 @@ function appendTurnoRows_(spreadsheet, event, turno, method, categoryMap) {
   return turno.items.length;
 }
 
-// eventId -> [{ sheet, row, method, date }] de todas las filas que tienen Calendar Event ID.
+// true si las filas del sheet ya reflejan lo que dice el titulo (se ignora el metodo
+// cuando el titulo no trae uno, porque se carga desde la app).
+function rowsMatchTurno_(rows, turno, categoryMap) {
+  if (rows.length !== turno.items.length) {
+    return false;
+  }
+
+  return turno.items.every((item, index) => {
+    const values = rows[index].values;
+    const notes = index === turno.items.length - 1 ? turno.notes : "";
+    return (
+      values[1] === resolveCategory_(item.description, categoryMap) &&
+      values[2] === item.description &&
+      parseAmount_(String(values[3]).replace(/[^\d.,]/g, "")) === item.amount &&
+      (!turno.method || values[4] === turno.method) &&
+      values[6] === notes &&
+      values[9] === turno.client &&
+      values[10] === turno.time
+    );
+  });
+}
+
+// eventId -> [{ sheet, row, method, date, values }] de todas las filas que tienen Calendar Event ID.
 function indexImportedRows_(spreadsheet) {
   const index = {};
 
@@ -568,16 +628,17 @@ function indexImportedRows_(spreadsheet) {
       return;
     }
 
-    sheet.getRange(1, 1, lastRow, 13).getDisplayValues().forEach((values, offset) => {
-      const eventId = String(values[12]).trim();
+    sheet.getRange(1, 1, lastRow, 13).getDisplayValues().forEach((rawValues, offset) => {
+      const values = rawValues.map((value) => String(value).trim());
+      const eventId = values[12];
 
       if (!eventId || normalize_(values[0]) === "fecha") {
         return;
       }
 
-      const date = /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(String(values[0]).trim()) ? parseInputDate_(String(values[0]).trim()) : null;
+      const date = /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(values[0]) ? parseInputDate_(values[0]) : null;
       index[eventId] = index[eventId] || [];
-      index[eventId].push({ sheet, row: offset + 1, method: String(values[4]).trim(), date });
+      index[eventId].push({ sheet, row: offset + 1, method: values[4], date, values });
     });
   });
 
@@ -656,21 +717,31 @@ function getImportableEvents_(from) {
   return calendar.getEvents(from, endOfToday);
 }
 
-// "17hs Cata Gerace (semi $21000)" -> { time: "17:00", client: "Cata Gerace", items: [...], notes: "" }
-// "$6000 anillo" (venta sin hora) -> { time: "", client: "", items: [{ "anillo", 6000 }] }
-// Devuelve null si no empieza con hora ni con precio (ej. "Viaje", "Depi").
+// Palabras de metodo de pago que se pueden escribir en el titulo. Se sacan de la descripcion.
+const IMPORT_METHODS = [
+  { method: "Efectivo", pattern: /(^|[\s,(])(efectivo|efvo|efe|ef|cash)(?=$|[\s,).])/gi },
+  { method: "Transferencia", pattern: /(^|[\s,(])(transferencia|transfe|transf|trans|tr|mp|mercado ?pago)(?=$|[\s,).])/gi },
+  { method: "Tarjeta de debito", pattern: /(^|[\s,(])(d[eé]bito|tarjeta|tarj|posnet)(?=$|[\s,).])/gi },
+];
+
+// "17hs Cata Gerace (semi $21000)"         -> 17:00, Cata Gerace, semi $21000
+// "17hs Cata (semi $21000 transf)"         -> idem con metodo Transferencia
+// "10:30hs Caro (kap $22000) no pagó"      -> obs "no pagó"
+// "$6000 anillo" (venta sin hora)          -> sin hora ni cliente
+// Devuelve null si no es un turno: sin hora ni precio al principio ("Viaje", "Depi"),
+// sin parentesis ni precio ("17:45 Masajes") o con "cancel" en el titulo.
 function parseTurno_(title) {
   const raw = String(title || "").replace(/\s+/g, " ").trim();
-  const timeMatch = raw.match(/^(\d{1,2})(?:[:.](\d{2}))?\s*(hs?)?(?=\s|$)/i);
 
   if (/cancel/i.test(raw)) {
     return null;
   }
 
   if (/^\$\s*\d/.test(raw)) {
-    const sale = splitItems_(raw);
-    return { time: "", client: "", items: sale.items, notes: sale.notes };
+    return buildTurno_("", "", raw, "");
   }
+
+  const timeMatch = raw.match(/^(\d{1,2})(?:[:.](\d{2}))?\s*(hs?)?(?=\s|$)/i);
 
   if (!timeMatch || (!timeMatch[2] && !timeMatch[3])) {
     return null;
@@ -683,18 +754,46 @@ function parseTurno_(title) {
     return null;
   }
 
+  const time = `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
   const rest = raw.slice(timeMatch[0].length).trim();
-  const parenIndex = rest.indexOf("(");
-  const client = (parenIndex === -1 ? rest : rest.slice(0, parenIndex)).trim();
-  const content = parenIndex === -1 ? "" : rest.slice(parenIndex + 1).replace(/\)\s*$/, "").trim();
-  const { items, notes } = splitItems_(content);
+  const open = rest.indexOf("(");
 
-  return {
-    time: `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`,
-    client,
-    items,
-    notes,
-  };
+  if (open === -1) {
+    const priceIndex = rest.search(/\$\s*\d/);
+
+    if (priceIndex === -1) {
+      return null;
+    }
+
+    return buildTurno_(time, rest.slice(0, priceIndex).trim(), rest.slice(priceIndex), "");
+  }
+
+  const close = rest.indexOf(")", open);
+  const inner = close === -1 ? rest.slice(open + 1) : rest.slice(open + 1, close);
+  const after = close === -1 ? "" : rest.slice(close + 1);
+  return buildTurno_(time, rest.slice(0, open).trim(), inner, after);
+}
+
+function buildTurno_(time, client, content, after) {
+  let method = "";
+  let text = String(content || "");
+  let extra = String(after || "");
+
+  IMPORT_METHODS.forEach((entry) => {
+    const found = (text + " " + extra).match(entry.pattern);
+
+    if (found && !method) {
+      method = entry.method;
+    }
+
+    text = text.replace(entry.pattern, "$1");
+    extra = extra.replace(entry.pattern, "$1");
+  });
+
+  const { items, notes } = splitItems_(text);
+  const allNotes = [notes, cleanItemText_(extra.replace(/[()]/g, " "))].filter(Boolean).join(" ");
+
+  return { time, client, items, notes: allNotes, method };
 }
 
 // "kap, pies $45000 esclava $10000" -> [{ "kap, pies", 45000 }, { "esclava", 10000 }]
@@ -727,7 +826,7 @@ function splitItems_(content) {
 }
 
 function cleanItemText_(text) {
-  return String(text || "").replace(/^[\s,;+-]+|[\s,;+-]+$/g, "").replace(/\s+/g, " ");
+  return String(text || "").replace(/^[\s,;+.-]+|[\s,;+.-]+$/g, "").replace(/\s+/g, " ");
 }
 
 function parseAmount_(value) {
@@ -763,7 +862,8 @@ function buildCategoryMap_(spreadsheet) {
   spreadsheet.getSheets().forEach((sheet) => {
     const lastRow = sheet.getLastRow();
 
-    if (lastRow < 3) {
+    // Las hojas ocultas (Clientes, Recordatorios) no son meses.
+    if (lastRow < 3 || sheet.isSheetHidden()) {
       return;
     }
 
@@ -804,4 +904,212 @@ function firstWord_(text) {
 
 function mostFrequent_(counter) {
   return Object.keys(counter).sort((a, b) => counter[b] - counter[a])[0] || "";
+}
+
+// ---------------------------------------------------------------------------
+// Recordatorios por WhatsApp (envio asistido desde la app)
+// - Hoja oculta "Clientes": Nombre | Telefono. Se completa desde la app la primera
+//   vez que una clienta no tiene telefono.
+// - Hoja oculta "Recordatorios": que telefono se uso en cada turno y cuando se envio.
+// - Telefono en las notas del evento: tiene prioridad sobre la hoja Clientes.
+// Los telefonos se guardan listos para WhatsApp: 549 + caracteristica + numero.
+// ---------------------------------------------------------------------------
+
+const CLIENTS_SHEET = "Clientes";
+const CLIENTS_HEADERS = ["Nombre", "Telefono", "Actualizado"];
+const REMINDERS_SHEET = "Recordatorios";
+const REMINDERS_HEADERS = ["Event ID", "Fecha", "Cliente", "Telefono", "Enviado"];
+
+// Turnos de un dia (por defecto manana) con el telefono de cada clienta, si se conoce.
+function getReminders_(dateParam) {
+  const day = dateParam ? parseInputDate_(dateParam) : new Date(Date.now() + 24 * 60 * 60 * 1000);
+  const start = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 0, 0, 0);
+  const end = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 23, 59, 59);
+  const calendar = IMPORT_CALENDAR_ID ? CalendarApp.getCalendarById(IMPORT_CALENDAR_ID) : CalendarApp.getDefaultCalendar();
+  const spreadsheet = SpreadsheetApp.openById(SPREADSHEET_ID);
+  const clients = readClients_(spreadsheet);
+  const log = readReminderLog_(spreadsheet);
+
+  const items = calendar
+    .getEvents(start, end)
+    .map((event) => {
+      const turno = parseTurno_(event.getTitle());
+
+      if (!turno || !turno.client) {
+        return null;
+      }
+
+      const eventId = event.getId();
+      const saved = log[eventId] || {};
+      const descriptionPhone = phoneFromText_(event.getDescription());
+      const match = matchClient_(turno.client, clients);
+
+      return {
+        eventId,
+        time: turno.time,
+        client: turno.client,
+        services: turno.items.map((item) => item.description).filter(Boolean).join(", "),
+        phone: descriptionPhone || saved.phone || match.phone || "",
+        candidates: descriptionPhone || saved.phone || match.phone ? [] : match.candidates,
+        sentAt: saved.sent || "",
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.time.localeCompare(b.time));
+
+  return { date: Utilities.formatDate(start, Session.getScriptTimeZone(), "yyyy-MM-dd"), items };
+}
+
+// "Caro Diaz" con apellido: coincidencia exacta. "Caro" solo: automatico si hay una sola
+// clienta con ese nombre de pila; si hay varias, se devuelven para elegir en la app.
+function matchClient_(name, clients) {
+  const key = normalize_(name);
+  const first = key.split(" ")[0];
+  const exact = clients.filter((client) => client.key === key);
+  const sameFirst = clients.filter((client) => client.key.split(" ")[0] === first);
+
+  if (key.includes(" ") && exact.length) {
+    return { phone: exact[0].phone, candidates: [] };
+  }
+
+  if (!key.includes(" ") && sameFirst.length === 1) {
+    return { phone: sameFirst[0].phone, candidates: [] };
+  }
+
+  return { phone: "", candidates: sameFirst.map((client) => ({ name: client.name, phone: client.phone })) };
+}
+
+function saveClientPhone_(spreadsheet, params) {
+  const name = String(params.name || "").trim();
+  const phone = normalizePhone_(params.phone);
+
+  if (!name || !phone) {
+    throw new Error("Falta el nombre o el telefono.");
+  }
+
+  const sheet = getHiddenSheet_(spreadsheet, CLIENTS_SHEET, CLIENTS_HEADERS);
+  const values = sheet.getDataRange().getDisplayValues();
+  const index = values.findIndex((row, i) => i > 0 && normalize_(row[0]) === normalize_(name));
+  const row = [name, phone, new Date()];
+
+  if (index === -1) {
+    sheet.appendRow(row);
+  } else {
+    sheet.getRange(index + 1, 1, 1, row.length).setValues([row]);
+  }
+
+  if (params.eventId) {
+    logReminder_(spreadsheet, params.eventId, { date: params.date, client: params.client || name, phone });
+  }
+}
+
+function logReminder_(spreadsheet, eventId, data) {
+  if (!eventId) {
+    throw new Error("Falta el turno.");
+  }
+
+  const sheet = getHiddenSheet_(spreadsheet, REMINDERS_SHEET, REMINDERS_HEADERS);
+  const values = sheet.getDataRange().getValues();
+  const index = values.findIndex((row, i) => i > 0 && String(row[0]) === eventId);
+  const current = index === -1 ? ["", "", "", "", ""] : values[index];
+  const row = [
+    eventId,
+    data.date || current[1],
+    data.client || current[2],
+    data.phone ? normalizePhone_(data.phone) : current[3],
+    data.sent || current[4],
+  ];
+
+  if (index === -1) {
+    sheet.appendRow(row);
+  } else {
+    sheet.getRange(index + 1, 1, 1, row.length).setValues([row]);
+  }
+}
+
+function readClients_(spreadsheet) {
+  const sheet = spreadsheet.getSheetByName(CLIENTS_SHEET);
+
+  if (!sheet) {
+    return [];
+  }
+
+  return sheet
+    .getDataRange()
+    .getDisplayValues()
+    .slice(1)
+    .filter((row) => row[0] && row[1])
+    .map((row) => ({ name: String(row[0]).trim(), key: normalize_(row[0]), phone: normalizePhone_(row[1]) }));
+}
+
+function readReminderLog_(spreadsheet) {
+  const sheet = spreadsheet.getSheetByName(REMINDERS_SHEET);
+  const log = {};
+
+  if (!sheet) {
+    return log;
+  }
+
+  sheet
+    .getDataRange()
+    .getValues()
+    .slice(1)
+    .forEach((row) => {
+      const sent = row[4] instanceof Date ? row[4].toISOString() : String(row[4] || "");
+      log[String(row[0])] = { phone: normalizePhone_(row[3]), sent };
+    });
+
+  return log;
+}
+
+// Hoja oculta (la app no la lista) con la columna de telefono como texto.
+function getHiddenSheet_(spreadsheet, name, headers) {
+  let sheet = spreadsheet.getSheetByName(name);
+
+  if (!sheet) {
+    sheet = spreadsheet.insertSheet(name);
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight("bold");
+    sheet.setFrozenRows(1);
+    sheet.hideSheet();
+  }
+
+  sheet.getRange(1, headers.indexOf("Telefono") + 1, sheet.getMaxRows(), 1).setNumberFormat("@");
+  return sheet;
+}
+
+function phoneFromText_(text) {
+  const match = String(text || "").match(/\+?\d[\d\s().-]{7,}\d/);
+  return match ? normalizePhone_(match[0]) : "";
+}
+
+// Lleva un numero argentino al formato de WhatsApp: 549 + caracteristica + numero (13 digitos).
+// Acepta "223 15 512-3456", "0223 5123456", "+54 9 223 512 3456", "5492235123456".
+function normalizePhone_(value) {
+  let digits = String(value || "").replace(/\D/g, "");
+
+  if (!digits) {
+    return "";
+  }
+
+  if (digits.indexOf("54") === 0 && digits.length >= 12) {
+    digits = digits.slice(2);
+    if (digits.charAt(0) === "9") {
+      digits = digits.slice(1);
+    }
+  }
+
+  if (digits.charAt(0) === "0") {
+    digits = digits.slice(1);
+  }
+
+  if (digits.length === 12) {
+    for (let areaLength = 2; areaLength <= 4; areaLength += 1) {
+      if (digits.substr(areaLength, 2) === "15") {
+        digits = digits.slice(0, areaLength) + digits.slice(areaLength + 2);
+        break;
+      }
+    }
+  }
+
+  return digits.length === 10 ? `549${digits}` : "";
 }

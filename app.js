@@ -89,12 +89,24 @@ function cacheElements() {
     "categoryOptions",
     "saveEntryButton",
     "cancelEditButton",
+    "pendingCount",
+    "pendingSummary",
+    "pendingList",
+    "reminderSummary",
+    "reminderList",
+    "reminderDate",
+    "movementList",
+    "methodSplit",
+    "splitNote",
   ].forEach((id) => {
     els[id] = document.getElementById(id);
   });
   els.menuButtons = [...document.querySelectorAll("[data-view-target]")];
   els.viewSections = [...document.querySelectorAll("[data-view-section]")];
+  els.reminderDayButtons = [...document.querySelectorAll("[data-reminder-offset]")];
   els.analyticsTools = document.querySelector(".analytics-tools");
+  els.appMenu = document.querySelector(".app-menu");
+  els.header = document.querySelector(".app-header");
 }
 
 function bindEvents() {
@@ -105,6 +117,16 @@ function bindEvents() {
   els.entryForm.addEventListener("submit", handleEntrySubmit);
   els.cancelEditButton.addEventListener("click", resetEntryForm);
   els.rowsTable.addEventListener("click", handleRowAction);
+  els.movementList.addEventListener("click", handleRowAction);
+  initChips();
+  initHeaderScroll();
+  els.pendingList.addEventListener("click", handlePendingAction);
+  els.reminderList.addEventListener("click", handleReminderClick);
+  els.reminderList.addEventListener("submit", handleReminderSubmit);
+  els.reminderDate.addEventListener("change", () => loadReminders(els.reminderDate.value));
+  els.reminderDayButtons.forEach((button) => {
+    button.addEventListener("click", () => loadReminders(offsetDateValue(Number(button.dataset.reminderOffset))));
+  });
   els.menuButtons.forEach((button) => {
     button.addEventListener("click", () => setActiveView(button.dataset.viewTarget));
   });
@@ -130,6 +152,9 @@ function bindEvents() {
 function setActiveView(view) {
   state.activeView = view;
 
+  const tabIndex = els.menuButtons.findIndex((button) => button.dataset.viewTarget === view);
+  els.appMenu.style.setProperty("--tab", String(Math.max(tabIndex, 0)));
+
   els.menuButtons.forEach((button) => {
     const active = button.dataset.viewTarget === view;
     button.classList.toggle("active", active);
@@ -140,12 +165,21 @@ function setActiveView(view) {
     }
   });
 
+  const changed = els.viewSections.some((section) => section.classList.contains("active") && section.dataset.viewSection !== view);
   els.viewSections.forEach((section) => {
     section.classList.toggle("active", section.dataset.viewSection === view);
   });
 
+  if (changed) {
+    window.scrollTo({ top: 0 });
+  }
+
   if (els.analyticsTools) {
-    els.analyticsTools.classList.toggle("active", view !== "entry");
+    els.analyticsTools.classList.toggle("active", view === "dashboard" || view === "movements");
+  }
+
+  if (view === "reminders" && !reminders.date) {
+    loadReminders(offsetDateValue(1));
   }
 
   if (window.lucide) {
@@ -216,6 +250,7 @@ function resetEntryForm() {
   els.entryDate.value = todayInputValue();
   els.entryDuration.value = "60";
   els.entryMethod.value = "Transferencia";
+  syncChips();
   els.saveEntryButton.innerHTML = `<i data-lucide="save"></i> Guardar en la hoja`;
   els.cancelEditButton.classList.remove("visible");
   updateEntryUi();
@@ -256,6 +291,7 @@ function startEditRow(row) {
   els.entryAmount.value = row.amount || "";
   els.entryMethod.value = row.method === "Sin metodo" ? "Transferencia" : row.method;
   els.entryNotes.value = row.notes || "";
+  syncChips();
   els.entryStatus.textContent = `Editando ${row.sourceSheet}`;
   els.saveEntryButton.innerHTML = `<i data-lucide="save"></i> Actualizar registro`;
   els.cancelEditButton.classList.add("visible");
@@ -298,11 +334,23 @@ function deleteRow(row) {
   }, 1200);
 }
 
+let frameCounter = 0;
+
+// Cada envio usa su propio iframe: si se mandan varios seguidos (Pendientes),
+// ninguno corta al anterior.
 function submitToHiddenFrame(url, formData) {
+  const frameName = `writeFrame-${Date.now()}-${++frameCounter}`;
+  const frame = document.createElement("iframe");
+  frame.name = frameName;
+  frame.className = "hidden-frame";
+  frame.title = "Carga de datos";
+  document.body.appendChild(frame);
+  window.setTimeout(() => frame.remove(), 30000);
+
   const form = document.createElement("form");
   form.method = "POST";
   form.action = url;
-  form.target = "writeFrame";
+  form.target = frameName;
   form.style.display = "none";
 
   formData.forEach((value, key) => {
@@ -634,7 +682,8 @@ function buildFilterOptions() {
   const currentMonth = currentMonthKey();
   const selectedMonth = current.month === "all" && months.some((month) => month.value === currentMonth) ? currentMonth : current.month;
 
-  fillSelect(els.monthFilter, [{ value: "all", label: "Todos los meses" }, ...months], selectedMonth);
+  const monthOptions = months.map((month) => ({ ...month, label: month.label.replace(/ de /, " ").replace(/^./, (letter) => letter.toUpperCase()) }));
+  fillSelect(els.monthFilter, [{ value: "all", label: "Todos los meses" }, ...monthOptions], selectedMonth);
   fillSelect(els.categoryFilter, [{ value: "all", label: "Todas" }, ...categories.map(toOption)], current.category);
   fillSelect(els.methodFilter, [{ value: "all", label: "Todos" }, ...methods.map(toOption)], current.method);
   els.categoryOptions.innerHTML = categories.map((category) => `<option value="${escapeHtml(category)}"></option>`).join("");
@@ -650,6 +699,383 @@ function render() {
   renderCategoryChart(filtered);
   renderMonthlyChart(filtered);
   renderTable(filtered);
+  renderPending();
+}
+
+// Pendientes: filas importadas del calendario sin metodo, sin precio o con "no pago".
+const NOT_PAID_PATTERN = /(^|\s)no\s+pag[oó](?=$|[\s.,])/i;
+const PENDING_METHODS = [
+  { value: "Efectivo", label: "Efectivo" },
+  { value: "Transferencia", label: "Transferencia" },
+  { value: "Tarjeta de debito", label: "Debito" },
+];
+let pendingReloadTimer = 0;
+
+function isPendingRow(row) {
+  return Boolean(row.calendarEventId) && (row.method === "Sin metodo" || !row.amount || NOT_PAID_PATTERN.test(row.notes));
+}
+
+function pendingReasons(row) {
+  const reasons = [];
+  if (!row.amount) reasons.push("Sin precio");
+  if (row.method === "Sin metodo") reasons.push("Sin metodo");
+  if (NOT_PAID_PATTERN.test(row.notes)) reasons.push("No pago");
+  return reasons;
+}
+
+function renderPending() {
+  const rows = state.rows.filter(isPendingRow).sort(compareByRecency);
+  const total = sum(rows, "amount");
+
+  els.pendingCount.hidden = !rows.length;
+  els.pendingCount.textContent = rows.length > 99 ? "99+" : String(rows.length);
+  els.pendingSummary.textContent = rows.length ? `${rows.length} turnos · ${formatMoney(total)}` : "";
+
+  if (!rows.length) {
+    els.pendingList.innerHTML = `<div class="empty-state">No hay turnos pendientes.</div>`;
+    return;
+  }
+
+  els.pendingList.innerHTML = rows
+    .map((row) => {
+      const title = [row.client, row.description === "Sin descripcion" ? "" : row.description].filter(Boolean).join(" · ") || "Turno";
+      const when = [row.displayDate, row.time].filter(Boolean).join(" · ");
+      const amountField = row.amount
+        ? `<strong class="pending-amount">${formatMoney(row.amount)}</strong>`
+        : `<label class="pending-amount-field">Precio<input type="number" min="0" step="1" inputmode="numeric" placeholder="$" data-pending-amount="${escapeHtml(row.id)}"></label>`;
+      const buttons = PENDING_METHODS.map(
+        (method) => `<button class="secondary-button pending-method" type="button" data-pending-method="${method.value}" data-row-id="${escapeHtml(row.id)}">${method.label}</button>`,
+      ).join("");
+
+      return `
+        <article class="pending-card">
+          <div class="pending-done" aria-hidden="true"><i data-lucide="check"></i><span class="pending-done-label"></span></div>
+          <div class="pending-top">
+            <div class="pending-info">
+              <strong>${escapeHtml(title)}</strong>
+              <span>${escapeHtml(when)}</span>
+            </div>
+            ${amountField}
+          </div>
+          <div class="pending-tags">
+            ${pendingReasons(row).map((reason) => `<span class="pill pending-pill">${reason}</span>`).join("")}
+            ${row.notes ? `<span class="pending-notes">${escapeHtml(row.notes)}</span>` : ""}
+          </div>
+          <div class="pending-actions">${buttons}</div>
+        </article>
+      `;
+    })
+    .join("");
+
+  if (window.lucide) {
+    window.lucide.createIcons();
+  }
+}
+
+function handlePendingAction(event) {
+  const button = event.target.closest("[data-pending-method]");
+
+  if (!button) {
+    return;
+  }
+
+  const row = state.rows.find((item) => item.id === button.dataset.rowId);
+
+  if (!row) {
+    return;
+  }
+
+  const input = els.pendingList.querySelector(`[data-pending-amount="${CSS.escape(row.id)}"]`);
+  const typedAmount = input ? parseMoney(input.value) : 0;
+  const card = button.closest(".pending-card");
+
+  if (!getApiUrl() || state.backendVersion < REQUIRED_SCRIPT_VERSION || !card || prefersReducedMotion()) {
+    savePendingRow(row, button.dataset.pendingMethod, typedAmount || row.amount);
+    return;
+  }
+
+  card.querySelector(".pending-done-label").textContent = `${button.textContent.trim()} · listo`;
+  card.style.setProperty("--card-h", `${card.offsetHeight}px`);
+  card.classList.add("is-resolving");
+  window.setTimeout(() => savePendingRow(row, button.dataset.pendingMethod, typedAmount || row.amount), 560);
+}
+
+function savePendingRow(row, method, amount) {
+  const apiUrl = getApiUrl();
+
+  if (!apiUrl || state.backendVersion < REQUIRED_SCRIPT_VERSION) {
+    setStatus("error", "No se puede guardar: revisa la conexion con Apps Script.");
+    return;
+  }
+
+  const notes = clean(row.notes.replace(NOT_PAID_PATTERN, " ").replace(/\s+/g, " ").replace(/^[\s()]+|[\s()]+$/g, ""));
+  const formData = new FormData();
+  formData.set("action", "update");
+  formData.set("sheetName", row.sourceSheet);
+  formData.set("rowNumber", String(row.rowNumber));
+  formData.set("rowId", row.rowId || "");
+  formData.set("date", dateToInputValue(row.dateValue));
+  formData.set("duration", row.duration || "60");
+  formData.set("category", row.category === "Sin categoria" ? "" : row.category);
+  formData.set("description", row.description === "Sin descripcion" ? "" : row.description);
+  formData.set("amount", String(amount || 0));
+  formData.set("method", method);
+  formData.set("notes", notes);
+  formData.set("time", row.time || "");
+  formData.set("client", row.client || "");
+  submitToHiddenFrame(apiUrl, formData);
+
+  // Se actualiza en pantalla al toque; la recarga confirma contra la planilla.
+  row.method = method;
+  row.amount = amount || 0;
+  row.notes = notes;
+  render();
+  setStatus("loading", `Guardado: ${row.client || row.description} · ${method}`);
+
+  window.clearTimeout(pendingReloadTimer);
+  pendingReloadTimer = window.setTimeout(loadData, 5000);
+}
+
+// Recordatorios: turnos de un dia leidos del calendario, con boton para mandar el WhatsApp.
+// {nombre}, {cuando} ("mañana", "hoy" o "el jueves 11/12") y {hora} se completan solos.
+const REMINDER_TEMPLATE = "Hola {nombre}! Te recuerdo tu turno {cuando} a las {hora}. Si no podés venir, avisame así le doy el lugar a otra persona. ¡Te espero! Emme";
+const reminders = { date: "", items: [], status: "idle", error: "" };
+let remindersLoadId = 0;
+
+function offsetDateValue(days) {
+  const date = new Date();
+  date.setDate(date.getDate() + days);
+  return dateToInputValue(date);
+}
+
+async function loadReminders(dateValue) {
+  const apiUrl = getApiUrl();
+  const loadId = ++remindersLoadId;
+  reminders.date = dateValue;
+  reminders.status = "loading";
+  reminders.items = [];
+  renderReminders();
+
+  try {
+    const data = await jsonp(apiUrl, { action: "reminders", date: dateValue, cacheBust: Date.now() });
+
+    if (loadId !== remindersLoadId) {
+      return;
+    }
+
+    if (!data.ok) {
+      throw new Error("Falta actualizar el Apps Script a la version 11 para usar recordatorios.");
+    }
+
+    reminders.items = data.items.map((item) => ({ ...item, editing: false, error: "" }));
+    reminders.status = "ready";
+  } catch (error) {
+    if (loadId !== remindersLoadId) {
+      return;
+    }
+
+    reminders.status = "error";
+    reminders.error = error.message;
+  }
+
+  renderReminders();
+}
+
+function renderReminders() {
+  const offset = [0, 1].find((days) => offsetDateValue(days) === reminders.date);
+  els.reminderDayButtons.forEach((button) => button.classList.toggle("active", Number(button.dataset.reminderOffset) === offset));
+  els.reminderDate.value = reminders.date;
+
+  const sent = reminders.items.filter((item) => item.sentAt).length;
+  els.reminderSummary.textContent = reminders.status === "ready" && reminders.items.length ? `${sent} de ${reminders.items.length} enviados` : "";
+
+  if (reminders.status === "loading") {
+    els.reminderList.innerHTML = `<div class="empty-state">Buscando turnos en el calendario...</div>`;
+    return;
+  }
+
+  if (reminders.status === "error") {
+    els.reminderList.innerHTML = `<div class="empty-state">${escapeHtml(reminders.error)}</div>`;
+    return;
+  }
+
+  if (!reminders.items.length) {
+    els.reminderList.innerHTML = `<div class="empty-state">No hay turnos ese dia.</div>`;
+    return;
+  }
+
+  els.reminderList.innerHTML = reminders.items.map(renderReminderCard).join("");
+
+  if (window.lucide) {
+    window.lucide.createIcons();
+  }
+}
+
+function renderReminderCard(item) {
+  const id = escapeHtml(item.eventId);
+  const header = `
+    <div class="pending-top">
+      <div class="pending-info">
+        <strong>${escapeHtml(item.client)}</strong>
+        <span>${escapeHtml([item.time, item.services].filter(Boolean).join(" · "))}</span>
+      </div>
+      ${item.sentAt ? `<span class="pill">Enviado</span>` : ""}
+    </div>`;
+
+  if (item.phone && !item.editing) {
+    return `
+      <article class="pending-card">
+        ${header}
+        <div class="reminder-phone">
+          <span>${escapeHtml(formatPhone(item.phone))}</span>
+          <button class="link-button" type="button" data-reminder-edit="${id}">Cambiar</button>
+        </div>
+        <a class="${item.sentAt ? "secondary-button" : "primary-button"} reminder-send" href="${escapeHtml(whatsappUrl(item))}" target="_blank" rel="noopener" data-reminder-send="${id}">
+          <i data-lucide="send"></i>
+          ${item.sentAt ? "Reenviar por WhatsApp" : "Enviar por WhatsApp"}
+        </a>
+      </article>`;
+  }
+
+  if (item.candidates.length && !item.editing) {
+    const options = item.candidates
+      .map((candidate, index) => `<button class="secondary-button" type="button" data-reminder-pick="${id}" data-candidate="${index}">${escapeHtml(candidate.name)}</button>`)
+      .join("");
+
+    return `
+      <article class="pending-card">
+        ${header}
+        <p class="reminder-question">¿Cual ${escapeHtml(item.client)} es?</p>
+        <div class="reminder-options">
+          ${options}
+          <button class="secondary-button" type="button" data-reminder-edit="${id}">Otra</button>
+        </div>
+      </article>`;
+  }
+
+  return `
+    <article class="pending-card">
+      ${header}
+      <form class="reminder-form" data-reminder-form="${id}">
+        <label>Nombre<input name="name" value="${escapeHtml(item.client)}" autocomplete="off" required></label>
+        <label>Celular<input name="phone" type="tel" inputmode="tel" placeholder="223 512 3456" value="${item.phone ? escapeHtml(item.phone.slice(3)) : ""}" required></label>
+        ${item.error ? `<p class="reminder-error">${escapeHtml(item.error)}</p>` : ""}
+        <button class="primary-button" type="submit"><i data-lucide="save"></i> Guardar celular</button>
+      </form>
+    </article>`;
+}
+
+function findReminder(eventId) {
+  return reminders.items.find((item) => item.eventId === eventId);
+}
+
+function handleReminderClick(event) {
+  const send = event.target.closest("[data-reminder-send]");
+  const pick = event.target.closest("[data-reminder-pick]");
+  const edit = event.target.closest("[data-reminder-edit]");
+
+  if (send) {
+    const item = findReminder(send.dataset.reminderSend);
+    // No se frena el link: WhatsApp se abre y en paralelo se registra el envio.
+    postReminderWrite({ action: "markReminderSent", eventId: item.eventId, date: reminders.date, client: item.client, phone: item.phone });
+    item.sentAt = new Date().toISOString();
+    window.setTimeout(renderReminders, 300);
+    return;
+  }
+
+  if (pick) {
+    const item = findReminder(pick.dataset.reminderPick);
+    const candidate = item.candidates[Number(pick.dataset.candidate)];
+    postReminderWrite({ action: "saveClientPhone", name: candidate.name, phone: candidate.phone, eventId: item.eventId, date: reminders.date, client: item.client });
+    item.phone = candidate.phone;
+    item.candidates = [];
+    renderReminders();
+    return;
+  }
+
+  if (edit) {
+    findReminder(edit.dataset.reminderEdit).editing = true;
+    renderReminders();
+    els.reminderList.querySelector(`[data-reminder-form="${CSS.escape(edit.dataset.reminderEdit)}"] [name="phone"]`)?.focus();
+  }
+}
+
+function handleReminderSubmit(event) {
+  const form = event.target.closest("[data-reminder-form]");
+
+  if (!form) {
+    return;
+  }
+
+  event.preventDefault();
+  const item = findReminder(form.dataset.reminderForm);
+  const name = clean(form.elements.name.value);
+  const phone = normalizeArPhone(form.elements.phone.value);
+
+  if (!phone) {
+    item.error = "Revisa el numero: tiene que tener la caracteristica, ej. 223 512 3456.";
+    renderReminders();
+    return;
+  }
+
+  postReminderWrite({ action: "saveClientPhone", name, phone, eventId: item.eventId, date: reminders.date, client: item.client });
+  item.phone = phone;
+  item.candidates = [];
+  item.editing = false;
+  item.error = "";
+  renderReminders();
+}
+
+function postReminderWrite(fields) {
+  const formData = new FormData();
+  Object.entries(fields).forEach(([key, value]) => formData.set(key, value || ""));
+  submitToHiddenFrame(getApiUrl(), formData);
+}
+
+function whatsappUrl(item) {
+  const [hours, minutes] = item.time.split(":");
+  const hora = minutes === "00" ? `${Number(hours)}hs` : `${Number(hours)}:${minutes}hs`;
+  const message = REMINDER_TEMPLATE.replace("{nombre}", item.client.split(" ")[0])
+    .replace("{cuando}", reminderDayLabel(reminders.date))
+    .replace("{hora}", hora);
+  return `https://wa.me/${item.phone}?text=${encodeURIComponent(message)}`;
+}
+
+function reminderDayLabel(dateValue) {
+  if (dateValue === offsetDateValue(0)) return "hoy";
+  if (dateValue === offsetDateValue(1)) return "mañana";
+  const [year, month, day] = dateValue.split("-").map(Number);
+  const date = new Date(year, month - 1, day);
+  return `el ${date.toLocaleDateString("es-AR", { weekday: "long" })} ${day}/${month}`;
+}
+
+// Mismo criterio que el Apps Script: 549 + caracteristica + numero.
+function normalizeArPhone(value) {
+  let digits = String(value || "").replace(/\D/g, "");
+
+  if (digits.startsWith("54") && digits.length >= 12) {
+    digits = digits.slice(2);
+    if (digits.startsWith("9")) digits = digits.slice(1);
+  }
+
+  if (digits.startsWith("0")) {
+    digits = digits.slice(1);
+  }
+
+  if (digits.length === 12) {
+    for (let areaLength = 2; areaLength <= 4; areaLength += 1) {
+      if (digits.substr(areaLength, 2) === "15") {
+        digits = digits.slice(0, areaLength) + digits.slice(areaLength + 2);
+        break;
+      }
+    }
+  }
+
+  return digits.length === 10 ? `549${digits}` : "";
+}
+
+function formatPhone(phone) {
+  return phone.startsWith("549") ? `+54 9 ${phone.slice(3)}` : phone;
 }
 
 function getFilteredRows() {
@@ -674,6 +1100,19 @@ function renderKpis(rows) {
   els.avgTicket.textContent = formatMoney(paidRows.length ? total / paidRows.length : 0);
   els.cashTotal.textContent = formatMoney(cash);
   els.transferTotal.textContent = formatMoney(transfer);
+
+  const other = Math.max(total - cash - transfer, 0);
+  els.methodSplit.innerHTML = total
+    ? [
+        ["transfer", transfer, "Transferencia"],
+        ["cash", cash, "Efectivo"],
+        ["other", other, "Otros"],
+      ]
+        .filter(([, value]) => value > 0)
+        .map(([kind, value, label]) => `<span class="split-${kind}" style="flex-grow:${value}" title="${label}: ${formatMoney(value)}"></span>`)
+        .join("")
+    : "";
+  els.splitNote.textContent = total && other ? `${formatMoney(other)} sin metodo de pago o con otro metodo` : "";
 }
 
 function renderCategoryChart(rows) {
@@ -706,14 +1145,19 @@ function renderMonthlyChart(rows) {
     ? totals
         .map((item) => {
           const height = Math.max((item.total / max) * 100, 6);
-          return `<div class="month-bar" style="height:${height}%" title="${escapeHtml(item.label)} - ${formatMoney(item.total)}"><span>${escapeHtml(item.label)}</span></div>`;
+          return `<div class="month-col" title="${escapeHtml(item.label)} - ${formatMoney(item.total)}"><div class="month-bar" style="height:${height}%"></div><span>${escapeHtml(shortMonth(item.label))}</span></div>`;
         })
         .join("")
     : `<div class="empty-state">Sin datos mensuales.</div>`;
+  // Arranca mostrando los meses mas recientes.
+  requestAnimationFrame(() => {
+    els.monthlyChart.scrollLeft = els.monthlyChart.scrollWidth;
+  });
 }
 
 function renderTable(rows) {
   els.visibleRows.textContent = `${rows.length.toLocaleString("es-AR")} registros`;
+  renderMovementList(rows);
 
   if (!rows.length) {
     els.rowsTable.innerHTML = `<tr><td colspan="10" class="empty-state">No hay registros para mostrar.</td></tr>`;
@@ -767,6 +1211,149 @@ function renderSheetMeta() {
   bits.push(state.source === "apps-script" ? "Todas las hojas" : "Hojas publicas");
 
   els.sheetMeta.textContent = bits.join(" - ");
+}
+
+function renderMovementList(rows) {
+  if (!rows.length) {
+    els.movementList.innerHTML = `<div class="empty-state">No hay registros para mostrar.</div>`;
+    return;
+  }
+
+  const groups = [];
+  rows.forEach((row) => {
+    const key = row.displayDate || "Sin fecha";
+    const last = groups[groups.length - 1];
+    if (last && last.key === key) {
+      last.rows.push(row);
+    } else {
+      groups.push({ key, date: row.dateValue, rows: [row] });
+    }
+  });
+
+  els.movementList.innerHTML = groups
+    .map((group) => {
+      const total = sum(group.rows, "amount");
+      return `
+        <section class="day-group">
+          <header class="day-head">
+            <h3>${escapeHtml(dayLabel(group.date, group.key))}</h3>
+            <span>${formatMoney(total)}</span>
+          </header>
+          <div class="day-rows">${group.rows.map(renderMovementRow).join("")}</div>
+        </section>
+      `;
+    })
+    .join("");
+
+  if (window.lucide) {
+    window.lucide.createIcons();
+  }
+}
+
+function renderMovementRow(row) {
+  const title = row.client || row.description;
+  const subtitle = [row.client ? row.description : "", row.category].filter((part) => part && part !== "Sin descripcion").join(" · ");
+  const meta = [row.time, row.method].filter(Boolean).join(" · ");
+  const missingMethod = row.method === "Sin metodo";
+  const initial = (title || "?").trim().charAt(0).toUpperCase();
+  const id = escapeHtml(row.id);
+
+  return `
+    <details class="mv">
+      <summary>
+        <span class="mv-avatar" aria-hidden="true">${escapeHtml(initial)}</span>
+        <span class="mv-main">
+          <strong>${escapeHtml(title)}</strong>
+          <span>${escapeHtml(subtitle)}</span>
+        </span>
+        <span class="mv-side">
+          <strong>${row.amount ? formatMoney(row.amount) : "-"}</strong>
+          <span class="${missingMethod ? "mv-warn" : ""}">${escapeHtml(meta)}</span>
+        </span>
+      </summary>
+      <div class="mv-more">
+        <dl>
+          <div><dt>Hoja</dt><dd>${escapeHtml(row.sourceSheet)}</dd></div>
+          ${row.notes ? `<div><dt>Notas</dt><dd>${escapeHtml(row.notes)}</dd></div>` : ""}
+        </dl>
+        <div class="mv-actions">
+          <button class="secondary-button" type="button" data-row-action="edit" data-row-id="${id}"><i data-lucide="pencil"></i> Editar</button>
+          <button class="secondary-button danger-button" type="button" data-row-action="delete" data-row-id="${id}"><i data-lucide="trash-2"></i> Borrar</button>
+        </div>
+      </div>
+    </details>
+  `;
+}
+
+function dayLabel(date, fallback) {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime()) || date.getFullYear() < 2000) {
+    return fallback;
+  }
+
+  const value = dateToInputValue(date);
+  if (value === offsetDateValue(0)) return "Hoy";
+  if (value === offsetDateValue(-1)) return "Ayer";
+  const label = date.toLocaleDateString("es-AR", { weekday: "long", day: "numeric", month: "long" });
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+function shortMonth(label) {
+  const match = String(label).match(/^(\p{L}{3})\p{L}*\s+de\s+\d{2}(\d{2})$/u);
+  return match ? `${match[1]} ${match[2]}` : label;
+}
+
+// Selectores de un toque: cada <select data-chips> se muestra como botones y sigue siendo el valor del formulario.
+function initChips() {
+  document.querySelectorAll("select[data-chips]").forEach((select) => {
+    const group = document.createElement("div");
+    group.className = "chips";
+    group.setAttribute("role", "radiogroup");
+    group.setAttribute("aria-labelledby", select.getAttribute("aria-labelledby"));
+    group.innerHTML = [...select.options]
+      .map((option) => `<button class="chip" type="button" role="radio" data-value="${escapeHtml(option.value)}">${escapeHtml(option.textContent)}</button>`)
+      .join("");
+    group.addEventListener("click", (event) => {
+      const chip = event.target.closest(".chip");
+      if (!chip) return;
+      select.value = chip.dataset.value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      syncChips();
+    });
+    group.addEventListener("keydown", (event) => {
+      const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      const options = [...select.options];
+      const next = (select.selectedIndex + step + options.length) % options.length;
+      select.value = options[next].value;
+      syncChips();
+      group.querySelectorAll(".chip")[next].focus();
+    });
+    select.insertAdjacentElement("afterend", group);
+  });
+  syncChips();
+}
+
+function syncChips() {
+  document.querySelectorAll("select[data-chips]").forEach((select) => {
+    select.nextElementSibling.querySelectorAll(".chip").forEach((chip) => {
+      const checked = chip.dataset.value === select.value;
+      chip.classList.toggle("active", checked);
+      chip.setAttribute("aria-checked", String(checked));
+      chip.tabIndex = checked ? 0 : -1;
+    });
+  });
+}
+
+// El encabezado se vuelve translucido con una linea fina cuando el contenido pasa por debajo.
+function initHeaderScroll() {
+  const update = () => els.header.classList.toggle("scrolled", window.scrollY > 4);
+  window.addEventListener("scroll", update, { passive: true });
+  update();
+}
+
+function prefersReducedMotion() {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 function jsonp(url, params = {}) {
@@ -974,6 +1561,7 @@ function fillSelect(select, options, selectedValue) {
 function setStatus(type, message) {
   els.statusDot.className = `status-dot ${type === "ready" ? "ready" : type === "error" ? "error" : ""}`;
   els.statusText.textContent = message;
+  els.refreshButton.classList.toggle("is-loading", type === "loading");
 }
 
 function sum(rows, field) {

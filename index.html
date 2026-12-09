@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <meta name="theme-color" content="#317765">
+    <meta name="theme-color" content="#f6f3ee">
     <meta name="description" content="Control de trabajos e ingresos conectado a la planilla de Google.">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
@@ -20,61 +20,70 @@
   </head>
   <body>
     <header class="app-header">
-      <div>
-        <p class="eyebrow">Control de trabajos</p>
-        <h1>Emme Gastos</h1>
-      </div>
-      <div class="header-actions">
-        <button class="icon-button" id="refreshButton" type="button" aria-label="Actualizar datos" title="Actualizar datos">
-          <i data-lucide="refresh-cw"></i>
-        </button>
-        <a class="sheet-link" href="https://docs.google.com/spreadsheets/d/1STfRTWj0oMiyo4nJu-PMfO7pxKg8r-l5m8c4bzXUGY4/edit?usp=sharing" target="_blank" rel="noreferrer">
-          <i data-lucide="external-link"></i>
-          Abrir planilla
-        </a>
+      <div class="header-inner">
+        <div class="header-title">
+          <h1>Emme Gastos</h1>
+          <p class="header-status" aria-live="polite">
+            <span class="status-dot" id="statusDot"></span>
+            <span id="statusText">Cargando datos...</span>
+          </p>
+        </div>
+        <div class="header-actions">
+          <button class="icon-button" id="refreshButton" type="button" aria-label="Actualizar datos" title="Actualizar datos">
+            <i data-lucide="refresh-cw"></i>
+          </button>
+          <a class="icon-button sheet-link" href="https://docs.google.com/spreadsheets/d/1STfRTWj0oMiyo4nJu-PMfO7pxKg8r-l5m8c4bzXUGY4/edit?usp=sharing" target="_blank" rel="noreferrer" aria-label="Abrir planilla" title="Abrir planilla">
+            <i data-lucide="sheet"></i>
+            <span class="sheet-link-label">Abrir planilla</span>
+          </a>
+        </div>
       </div>
     </header>
 
     <main>
-      <section class="status-band" aria-live="polite">
-        <div>
-          <span class="status-dot" id="statusDot"></span>
-          <span id="statusText">Cargando datos...</span>
-        </div>
-        <div id="sheetMeta"></div>
-      </section>
-
       <nav class="app-menu" aria-label="Menu principal">
+        <span class="menu-indicator" aria-hidden="true"></span>
         <button class="menu-button active" type="button" data-view-target="entry" aria-current="page">
-          <i data-lucide="plus-circle"></i>
-          Cargar
+          <i data-lucide="circle-plus"></i>
+          <span>Cargar</span>
         </button>
         <button class="menu-button" type="button" data-view-target="dashboard">
-          <i data-lucide="layout-dashboard"></i>
-          Dashboard
+          <i data-lucide="chart-no-axes-column"></i>
+          <span>Resumen</span>
         </button>
         <button class="menu-button" type="button" data-view-target="movements">
           <i data-lucide="list"></i>
-          Movimientos
+          <span>Movimientos</span>
+        </button>
+        <button class="menu-button" type="button" data-view-target="pending">
+          <span class="menu-icon">
+            <i data-lucide="circle-alert"></i>
+            <span class="menu-badge" id="pendingCount" hidden></span>
+          </span>
+          <span>Pendientes</span>
+        </button>
+        <button class="menu-button" type="button" data-view-target="reminders">
+          <i data-lucide="message-circle"></i>
+          <span>Avisos</span>
         </button>
       </nav>
 
       <section class="filters analytics-tools" aria-label="Filtros">
-        <label>
-          Mes
+        <label class="field">
+          <span class="field-label">Mes</span>
           <select id="monthFilter"></select>
         </label>
-        <label>
-          Categoria
+        <label class="field search-field">
+          <span class="field-label">Buscar</span>
+          <input id="searchFilter" type="search" placeholder="Clienta, servicio o nota">
+        </label>
+        <label class="field">
+          <span class="field-label">Categoria</span>
           <select id="categoryFilter"></select>
         </label>
-        <label>
-          Metodo
+        <label class="field">
+          <span class="field-label">Metodo</span>
           <select id="methodFilter"></select>
-        </label>
-        <label class="search-field">
-          Buscar
-          <input id="searchFilter" type="search" placeholder="Descripcion u observacion">
         </label>
       </section>
 
@@ -85,44 +94,47 @@
             <span id="entryStatus">Listo para guardar</span>
           </div>
           <div class="entry-grid">
-            <label>
-              Fecha
-              <input id="entryDate" name="date" type="date" required>
+            <label class="field amount-field wide-field">
+              <span class="field-label">Monto</span>
+              <span class="amount-input">
+                <span class="amount-prefix" aria-hidden="true">$</span>
+                <input id="entryAmount" name="amount" type="number" min="0" step="1" inputmode="numeric" placeholder="0" required>
+              </span>
             </label>
-            <label>
-              Duracion
-              <select id="entryDuration" name="duration">
-                <option value="60">1 h</option>
-                <option value="90">1 h 30</option>
-                <option value="120">2 h</option>
-                <option value="150">2 h 30</option>
-                <option value="180">3 h</option>
-              </select>
-            </label>
-            <label>
-              Categoria
-              <input id="entryCategory" name="category" list="categoryOptions" placeholder="Uñas" required>
+            <label class="field">
+              <span class="field-label">Categoria</span>
+              <input id="entryCategory" name="category" list="categoryOptions" placeholder="Uñas" autocomplete="off" required>
               <datalist id="categoryOptions"></datalist>
             </label>
-            <label class="wide-field">
-              Descripcion
-              <input id="entryDescription" name="description" placeholder="Kapping" required>
+            <label class="field">
+              <span class="field-label">Descripcion</span>
+              <input id="entryDescription" name="description" placeholder="Kapping" autocomplete="off" required>
             </label>
-            <label>
-              Monto
-              <input id="entryAmount" name="amount" type="number" min="0" step="1" placeholder="10000" required>
-            </label>
-            <label>
-              Metodo
-              <select id="entryMethod" name="method" required>
+            <div class="field-group wide-field">
+              <span class="field-label" id="methodLabel">Metodo de pago</span>
+              <select class="chip-source" id="entryMethod" name="method" required data-chips aria-labelledby="methodLabel">
                 <option value="Transferencia">Transferencia</option>
                 <option value="Efectivo">Efectivo</option>
-                <option value="Tarjeta de debito">Tarjeta de debito</option>
+                <option value="Tarjeta de debito">Debito</option>
                 <option value="Otro">Otro</option>
               </select>
+            </div>
+            <label class="field wide-field">
+              <span class="field-label">Fecha</span>
+              <input id="entryDate" name="date" type="date" required>
             </label>
-            <label class="wide-field">
-              Observaciones
+            <div class="field-group wide-field">
+              <span class="field-label" id="durationLabel">Duracion</span>
+              <select class="chip-source" id="entryDuration" name="duration" data-chips aria-labelledby="durationLabel">
+                <option value="60">1 h</option>
+                <option value="90">1:30</option>
+                <option value="120">2 h</option>
+                <option value="150">2:30</option>
+                <option value="180">3 h</option>
+              </select>
+            </div>
+            <label class="field wide-field">
+              <span class="field-label">Observaciones</span>
               <textarea id="entryNotes" name="notes" rows="2" placeholder="Opcional"></textarea>
             </label>
           </div>
@@ -141,9 +153,11 @@
 
       <section class="dashboard-view view-section" data-view-section="dashboard">
         <section class="kpi-grid" aria-label="Resumen">
-          <article class="kpi">
+          <article class="kpi kpi-main">
             <span>Ingresos</span>
             <strong id="totalRevenue">$0</strong>
+            <div class="method-split" id="methodSplit" aria-hidden="true"></div>
+            <p class="split-note" id="splitNote"></p>
           </article>
           <article class="kpi">
             <span>Trabajos</span>
@@ -179,6 +193,7 @@
             <div class="monthly-chart" id="monthlyChart"></div>
           </div>
         </section>
+        <p class="sheet-meta" id="sheetMeta"></p>
       </section>
 
       <section class="movements-view view-section" data-view-section="movements">
@@ -187,6 +202,7 @@
             <h2>Movimientos</h2>
             <span id="visibleRows"></span>
           </div>
+          <div class="movement-list" id="movementList"></div>
           <div class="table-wrap">
             <table>
               <thead>
@@ -207,6 +223,30 @@
             </table>
           </div>
         </section>
+      </section>
+
+      <section class="pending-view view-section" data-view-section="pending">
+        <div class="panel-heading pending-heading">
+          <h2>Pendientes</h2>
+          <span id="pendingSummary"></span>
+        </div>
+        <p class="view-help">Turnos del calendario sin metodo de pago, sin precio o que no pagaron. Toca el metodo para cerrarlos.</p>
+        <div class="pending-list" id="pendingList"></div>
+      </section>
+
+      <section class="reminders-view view-section" data-view-section="reminders">
+        <div class="panel-heading pending-heading">
+          <h2>Recordatorios</h2>
+          <span id="reminderSummary"></span>
+        </div>
+        <div class="reminder-days" role="group" aria-label="Dia de los turnos">
+          <div class="segmented">
+            <button class="segment reminder-day" type="button" data-reminder-offset="0">Hoy</button>
+            <button class="segment reminder-day" type="button" data-reminder-offset="1">Mañana</button>
+          </div>
+          <input id="reminderDate" type="date" aria-label="Otro dia">
+        </div>
+        <div class="pending-list" id="reminderList"></div>
       </section>
     </main>
   </body>
