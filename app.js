@@ -1,6 +1,6 @@
 const SPREADSHEET_ID = "1STfRTWj0oMiyo4nJu-PMfO7pxKg8r-l5m8c4bzXUGY4";
 // Pega aca la URL /exec de la implementacion web de Apps Script.
-const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyR8zGa8bJ4hNuxBB6RmECo0ngOrHWzFTJU8hB9ZO89X1iHdz8npF_dxmWGVihbLDgCGw/exec";
+const APPS_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyJesbBhDhsamI0VZlGh9wd2UfeRgjIvZzTudlHUPC4s8BLedJ5u8cF35m_aLRNiJOa/exec";
 const REQUIRED_SCRIPT_VERSION = 7;
 // Lista de respaldo por si Apps Script no responde al pedido de indice de hojas (action=sheets).
 // No hace falta mantenerla al dia: loadSheetIndex() la completa automaticamente con hojas nuevas.
