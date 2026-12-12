@@ -104,6 +104,13 @@ function cacheElements() {
   els.menuButtons = [...document.querySelectorAll("[data-view-target]")];
   els.viewSections = [...document.querySelectorAll("[data-view-section]")];
   els.reminderDayButtons = [...document.querySelectorAll("[data-reminder-offset]")];
+  ["templatePanel", "templateState", "templateText", "templatePreview", "templateReset"].forEach((id) => {
+    els[id] = document.getElementById(id);
+  });
+  els.templateTags = [...document.querySelectorAll("[data-tag]")];
+  ["clientCount", "clientSearch", "clientList"].forEach((id) => {
+    els[id] = document.getElementById(id);
+  });
   els.analyticsTools = document.querySelector(".analytics-tools");
   els.appMenu = document.querySelector(".app-menu");
   els.header = document.querySelector(".app-header");
@@ -124,6 +131,8 @@ function bindEvents() {
   els.reminderList.addEventListener("click", handleReminderClick);
   els.reminderList.addEventListener("submit", handleReminderSubmit);
   els.reminderDate.addEventListener("change", () => loadReminders(els.reminderDate.value));
+  initReminderTemplate();
+  els.clientSearch.addEventListener("input", renderClients);
   els.reminderDayButtons.forEach((button) => {
     button.addEventListener("click", () => loadReminders(offsetDateValue(Number(button.dataset.reminderOffset))));
   });
@@ -180,6 +189,10 @@ function setActiveView(view) {
 
   if (view === "reminders" && !reminders.date) {
     loadReminders(offsetDateValue(1));
+  }
+
+  if (view === "clients") {
+    loadClients();
   }
 
   if (window.lucide) {
@@ -838,6 +851,7 @@ function savePendingRow(row, method, amount) {
 
 // Recordatorios: turnos de un dia leidos del calendario, con boton para mandar el WhatsApp.
 // {nombre}, {cuando} ("mañana", "hoy" o "el jueves 11/12") y {hora} se completan solos.
+const TEMPLATE_KEY = "emme-reminder-template";
 const REMINDER_TEMPLATE = "Hola {nombre}! Te recuerdo tu turno {cuando} a las {hora}. Si no podés venir, avisame así le doy el lugar a otra persona. ¡Te espero! Emme";
 const reminders = { date: "", items: [], status: "idle", error: "" };
 let remindersLoadId = 0;
@@ -885,6 +899,7 @@ function renderReminders() {
   const offset = [0, 1].find((days) => offsetDateValue(days) === reminders.date);
   els.reminderDayButtons.forEach((button) => button.classList.toggle("active", Number(button.dataset.reminderOffset) === offset));
   els.reminderDate.value = reminders.date;
+  updateTemplateUi();
 
   const sent = reminders.items.filter((item) => item.sentAt).length;
   els.reminderSummary.textContent = reminders.status === "ready" && reminders.items.length ? `${sent} de ${reminders.items.length} enviados` : "";
@@ -1033,12 +1048,160 @@ function postReminderWrite(fields) {
 }
 
 function whatsappUrl(item) {
+  return `https://wa.me/${item.phone}?text=${encodeURIComponent(reminderMessage(item, reminders.date))}`;
+}
+
+// Clientas guardadas desde Avisos (hoja oculta "Clientes"). La planilla es publica,
+// asi que se lee como CSV sin pasar por el Apps Script.
+const clients = { items: [], status: "idle" };
+let clientsLoadId = 0;
+
+async function loadClients() {
+  const loadId = ++clientsLoadId;
+  if (!clients.items.length) {
+    clients.status = "loading";
+    renderClients();
+  }
+
+  try {
+    const url = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/gviz/tq?tqx=out:csv&sheet=Clientes&cacheBust=${Date.now()}`;
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) {
+      throw new Error("No se pudo leer la lista de clientas.");
+    }
+    const rows = parseCsv(await response.text()).slice(1);
+    if (loadId !== clientsLoadId) {
+      return;
+    }
+
+    const byName = new Map();
+    rows
+      .map(([name, phone]) => ({ name: clean(name), phone: clean(phone).replace(/\D/g, "") }))
+      .filter((client) => client.name && client.phone)
+      .forEach((client) => byName.set(normalize(client.name), client));
+
+    clients.items = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name, "es", { sensitivity: "base" }));
+    clients.status = "ready";
+  } catch (error) {
+    if (loadId !== clientsLoadId) {
+      return;
+    }
+    clients.status = clients.items.length ? "ready" : "error";
+  }
+
+  renderClients();
+}
+
+function renderClients() {
+  const query = normalize(els.clientSearch.value);
+  const digits = els.clientSearch.value.replace(/\D/g, "");
+  const visible = clients.items.filter(
+    (client) => !query || normalize(client.name).includes(query) || (digits && client.phone.includes(digits)),
+  );
+
+  els.clientCount.textContent = clients.status === "ready" ? `${clients.items.length} guardadas` : "";
+
+  if (clients.status === "loading") {
+    els.clientList.innerHTML = `<div class="empty-state">Cargando clientas...</div>`;
+    return;
+  }
+
+  if (clients.status === "error") {
+    els.clientList.innerHTML = `<div class="empty-state">No se pudo leer la lista. Probá de nuevo en un rato.</div>`;
+    return;
+  }
+
+  if (!clients.items.length) {
+    els.clientList.innerHTML = `<div class="empty-state">Todavía no hay clientas guardadas.</div>`;
+    return;
+  }
+
+  if (!visible.length) {
+    els.clientList.innerHTML = `<div class="empty-state">Ninguna clienta coincide con la búsqueda.</div>`;
+    return;
+  }
+
+  els.clientList.innerHTML = visible
+    .map(
+      (client) => `
+        <div class="client-row">
+          <span class="mv-avatar" aria-hidden="true">${escapeHtml(client.name.charAt(0).toUpperCase())}</span>
+          <div class="client-main">
+            <strong>${escapeHtml(client.name)}</strong>
+            <span>${escapeHtml(formatPhone(client.phone))}</span>
+          </div>
+          <a class="icon-button client-wa" href="https://wa.me/${encodeURIComponent(client.phone)}" target="_blank" rel="noopener" aria-label="Escribirle a ${escapeHtml(client.name)} por WhatsApp">
+            <i data-lucide="message-circle"></i>
+          </a>
+        </div>`,
+    )
+    .join("");
+
+  if (window.lucide) {
+    window.lucide.createIcons();
+  }
+}
+
+function reminderTemplate() {
+  try {
+    return localStorage.getItem(TEMPLATE_KEY) || REMINDER_TEMPLATE;
+  } catch {
+    return REMINDER_TEMPLATE;
+  }
+}
+
+function reminderMessage(item, dateValue) {
   const [hours, minutes] = item.time.split(":");
   const hora = minutes === "00" ? `${Number(hours)}hs` : `${Number(hours)}:${minutes}hs`;
-  const message = REMINDER_TEMPLATE.replace("{nombre}", item.client.split(" ")[0])
-    .replace("{cuando}", reminderDayLabel(reminders.date))
-    .replace("{hora}", hora);
-  return `https://wa.me/${item.phone}?text=${encodeURIComponent(message)}`;
+  return reminderTemplate()
+    .replace(/{nombre}/gi, item.client.split(" ")[0])
+    .replace(/{cuando}/gi, reminderDayLabel(dateValue))
+    .replace(/{hora}/gi, hora)
+    .replace(/{servicio}/gi, item.services || "tu turno");
+}
+
+function initReminderTemplate() {
+  els.templateText.value = reminderTemplate();
+  updateTemplateUi();
+
+  els.templateText.addEventListener("input", () => {
+    const value = els.templateText.value;
+    try {
+      if (value.trim() && value !== REMINDER_TEMPLATE) {
+        localStorage.setItem(TEMPLATE_KEY, value);
+      } else {
+        localStorage.removeItem(TEMPLATE_KEY);
+      }
+    } catch {
+      // Sin almacenamiento (modo privado): el mensaje vale solo mientras la app esta abierta.
+    }
+    updateTemplateUi();
+  });
+
+  els.templateTags.forEach((button) => {
+    button.addEventListener("click", () => {
+      const field = els.templateText;
+      const start = field.selectionStart ?? field.value.length;
+      const end = field.selectionEnd ?? field.value.length;
+      field.setRangeText(button.dataset.tag, start, end, "end");
+      field.focus();
+      field.dispatchEvent(new Event("input"));
+    });
+  });
+
+  els.templateReset.addEventListener("click", () => {
+    els.templateText.value = REMINDER_TEMPLATE;
+    els.templateText.dispatchEvent(new Event("input"));
+  });
+}
+
+function updateTemplateUi() {
+  const custom = reminderTemplate() !== REMINDER_TEMPLATE;
+  els.templateState.textContent = custom ? "Personalizado" : "Original";
+  els.templateState.classList.toggle("is-custom", custom);
+  els.templateReset.hidden = !custom;
+  const sample = reminders.items[0] || { client: "Cata", time: "17:00", services: "semi" };
+  els.templatePreview.textContent = reminderMessage(sample, reminders.date || offsetDateValue(1));
 }
 
 function reminderDayLabel(dateValue) {

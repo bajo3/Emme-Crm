@@ -302,7 +302,7 @@ h2 {
   bottom: max(10px, env(safe-area-inset-bottom));
   left: var(--page-x);
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   padding: 6px;
   border-radius: 24px;
   background: rgba(255, 255, 255, 0.8);
@@ -316,7 +316,7 @@ h2 {
   top: 6px;
   bottom: 6px;
   left: 6px;
-  width: calc((100% - 12px) / 5);
+  width: calc((100% - 12px) / 6);
   border-radius: 18px;
   background: var(--green-soft);
   transform: translateX(calc(var(--tab) * 100%));
@@ -331,14 +331,14 @@ h2 {
   gap: 3px;
   min-width: 0;
   min-height: 54px;
-  padding: 0 2px;
+  padding: 0;
   border: 0;
   border-radius: 18px;
   background: transparent;
   color: var(--muted);
-  font-size: 0.6875rem;
+  font-size: 0.625rem;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.02em;
   transition: color 200ms ease, transform 140ms var(--ease-press);
 }
 
@@ -1472,6 +1472,204 @@ td.amount-cell {
   margin-top: 4px;
 }
 
+.client-search {
+  margin-bottom: 12px;
+}
+
+.client-list {
+  display: grid;
+  overflow: hidden;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.client-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 64px;
+  padding: 10px 12px 10px 14px;
+}
+
+.client-row + .client-row {
+  border-top: 0.5px solid var(--hairline);
+}
+
+.client-main {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+}
+
+.client-main strong {
+  overflow: hidden;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.client-main span {
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.client-wa {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  background: var(--green-soft);
+  box-shadow: none;
+  color: var(--green-strong);
+}
+
+.client-wa:active {
+  transform: scale(0.94);
+}
+
+.client-list .empty-state {
+  box-shadow: none;
+}
+
+.clients-view .view-help {
+  margin-top: 12px;
+}
+
+.reminder-template {
+  margin-bottom: 14px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.reminder-template summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 0 14px;
+  list-style: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.reminder-template summary::-webkit-details-marker {
+  display: none;
+}
+
+.template-title {
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+.template-state {
+  margin-right: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.template-state.is-custom {
+  background: var(--green-soft);
+  color: var(--green-strong);
+}
+
+.reminder-template summary svg {
+  width: 18px;
+  height: 18px;
+  color: var(--muted);
+  transition: transform 240ms var(--ease-out);
+}
+
+.reminder-template[open] summary svg {
+  transform: rotate(180deg);
+}
+
+.template-body {
+  display: grid;
+  gap: 10px;
+  padding: 0 14px 14px;
+  animation: view-in 260ms var(--ease-out);
+}
+
+.template-body textarea {
+  width: 100%;
+  min-height: 120px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-size: 1rem;
+  line-height: 1.45;
+  resize: vertical;
+  outline: none;
+}
+
+.template-body textarea:focus {
+  box-shadow: 0 0 0 2px var(--green);
+}
+
+.template-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.template-tags button {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--green-soft);
+  color: var(--green-strong);
+  font-size: 0.875rem;
+  font-weight: 600;
+  transition: transform 140ms var(--ease-press);
+}
+
+.template-tags button::before {
+  content: "+ ";
+}
+
+.template-tags button:active {
+  transform: scale(0.95);
+}
+
+.template-preview {
+  display: grid;
+  gap: 4px;
+}
+
+.template-preview span {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.template-preview p {
+  justify-self: start;
+  max-width: 92%;
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 14px 14px 14px 4px;
+  background: #dcf3d8;
+  color: var(--text);
+  font-size: 0.9375rem;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.template-body .secondary-button[hidden] {
+  display: none;
+}
+
 .reminder-error {
   color: var(--coral);
   font-size: 0.875rem;
@@ -1528,7 +1726,7 @@ td.amount-cell {
     right: auto;
     bottom: auto;
     left: auto;
-    width: min(100%, 740px);
+    width: min(100%, 860px);
     margin: 4px 0 22px;
     padding: 4px;
     border-radius: 16px;
@@ -1542,7 +1740,7 @@ td.amount-cell {
     top: 4px;
     bottom: 4px;
     left: 4px;
-    width: calc((100% - 8px) / 5);
+    width: calc((100% - 8px) / 6);
     border-radius: 12px;
     background: var(--surface);
     box-shadow: 0 1px 2px rgba(28, 29, 31, 0.08), 0 4px 12px -6px rgba(28, 29, 31, 0.18);

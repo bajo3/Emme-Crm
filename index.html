@@ -66,6 +66,10 @@
           <i data-lucide="message-circle"></i>
           <span>Avisos</span>
         </button>
+        <button class="menu-button" type="button" data-view-target="clients">
+          <i data-lucide="users"></i>
+          <span>Clientas</span>
+        </button>
       </nav>
 
       <section class="filters analytics-tools" aria-label="Filtros">
@@ -246,7 +250,40 @@
           </div>
           <input id="reminderDate" type="date" aria-label="Otro dia">
         </div>
+        <details class="reminder-template" id="templatePanel">
+          <summary>
+            <span class="template-title">Mensaje</span>
+            <span class="template-state" id="templateState">Original</span>
+            <i data-lucide="chevron-down"></i>
+          </summary>
+          <div class="template-body">
+            <textarea id="templateText" rows="5" maxlength="700" aria-label="Texto del recordatorio"></textarea>
+            <div class="template-tags" role="group" aria-label="Insertar dato del turno">
+              <button type="button" data-tag="{nombre}">Nombre</button>
+              <button type="button" data-tag="{cuando}">Día</button>
+              <button type="button" data-tag="{hora}">Hora</button>
+              <button type="button" data-tag="{servicio}">Servicio</button>
+            </div>
+            <div class="template-preview">
+              <span>Así le llega</span>
+              <p id="templatePreview"></p>
+            </div>
+            <button class="secondary-button" id="templateReset" type="button">Volver al mensaje original</button>
+          </div>
+        </details>
         <div class="pending-list" id="reminderList"></div>
+      </section>
+      <section class="clients-view view-section" data-view-section="clients">
+        <div class="panel-heading pending-heading">
+          <h2>Clientas</h2>
+          <span id="clientCount"></span>
+        </div>
+        <label class="field search-field client-search">
+          <span class="field-label">Buscar</span>
+          <input id="clientSearch" type="search" placeholder="Nombre o celular" autocomplete="off">
+        </label>
+        <div class="client-list" id="clientList"></div>
+        <p class="view-help">Se agregan solas cuando cargás un celular en Avisos.</p>
       </section>
     </main>
   </body>
